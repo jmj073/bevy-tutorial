@@ -1,7 +1,5 @@
 use bevy::prelude::*;
 
-use crate::player::PlayerPlugin;
-
 mod player;
 
 fn main() {
@@ -15,7 +13,7 @@ fn main() {
             }),
         )
         .add_systems(Startup, setup_camera)
-        .add_plugins(PlayerPlugin)
+        .add_plugins(player::PlayerPlugin)
         .run();
 }
 

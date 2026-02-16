@@ -1,4 +1,3 @@
-// player.rs
 use bevy::prelude::*;
 
 // Atlas constants
@@ -41,6 +40,69 @@ impl Plugin for PlayerPlugin {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WalkSlice {
+    row_index: usize
+}
+
+impl WalkSlice {
+    fn frame_to_altas_index(&self, frame_idx: usize) -> usize {
+        self.row_index * WALK_FRAMES + frame_idx
+    }
+
+    fn from_atlas_index(atlas_idx: usize) -> Self {
+        let row_index = atlas_idx / WALK_FRAMES;
+        assert!([8, 9, 10, 11].contains(&row_index));
+        WalkSlice { row_index }
+    }
+
+    fn atlas_index_to_frame(&self, atlas_idx: usize) -> usize {
+        assert!(*self == WalkSlice::from_atlas_index(atlas_idx));
+        atlas_idx % WALK_FRAMES
+    }
+
+    fn len(&self) -> usize {
+        WALK_FRAMES
+    }
+}
+
+impl From<Facing> for WalkSlice {
+    fn from(facing: Facing) -> Self {
+        let row_index = match facing {
+            Facing::Up => 8,
+            Facing::Left => 9,
+            Facing::Down => 10,
+            Facing::Right => 11,
+        };
+        WalkSlice{ row_index }
+    }
+}
+
+fn dir_to_facing(dir: Vec2) -> Facing {
+    if dir.x.abs() > dir.y.abs() {
+        if dir.x > 0.0 { Facing::Right } else { Facing::Left }
+    } else {
+        if dir.y > 0.0 { Facing::Up } else { Facing::Down }
+    }
+}
+
+fn input_to_dir(input: &ButtonInput<KeyCode>) -> Vec2 {
+    let mut dir = Vec2::ZERO;
+    if input.pressed(KeyCode::ArrowLeft) {
+        dir -= Vec2::X
+    }
+    if input.pressed(KeyCode::ArrowRight) {
+        dir += Vec2::X
+    }
+    if input.pressed(KeyCode::ArrowUp) {
+        dir += Vec2::Y
+    }
+    if input.pressed(KeyCode::ArrowDown) {
+        dir -= Vec2::Y
+    }
+    dir
+}
+
 fn spawn_player(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
@@ -58,7 +120,7 @@ fn spawn_player(
 
     // Start facing down (towards user), idle on first frame of that row
     let facing = Facing::Down;
-    let start_index = atlas_index_for(facing, 0);
+    let start_index = WalkSlice::from(facing).frame_to_altas_index(0);
 
     commands.spawn((
         Sprite::from_atlas_image(
@@ -75,31 +137,6 @@ fn spawn_player(
     ));
 }
 
-fn dir2facing(dir: Vec2) -> Facing {
-    if dir.x.abs() > dir.y.abs() {
-        if dir.x > 0.0 { Facing::Right } else { Facing::Left }
-    } else {
-        if dir.y > 0.0 { Facing::Up } else { Facing::Down }
-    }
-}
-
-fn input2dir(input: &ButtonInput<KeyCode>) -> Vec2 {
-    let mut dir = Vec2::ZERO;
-    if input.pressed(KeyCode::ArrowLeft) {
-        dir -= Vec2::X
-    }
-    if input.pressed(KeyCode::ArrowRight) {
-        dir += Vec2::X
-    }
-    if input.pressed(KeyCode::ArrowUp) {
-        dir += Vec2::Y
-    }
-    if input.pressed(KeyCode::ArrowDown) {
-        dir -= Vec2::Y
-    }
-    dir
-}
-
 fn move_player(
     input: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
@@ -107,14 +144,14 @@ fn move_player(
 ) {
     let (mut transform, mut anim) = player.single_mut().unwrap();
 
-    let dir = input2dir(&input);
+    let dir = input_to_dir(&input);
 
     if dir != Vec2::ZERO {
         let delta = dir.normalize() * MOVE_SPEED * time.delta_secs();
         transform.translation.x += delta.x;
         transform.translation.y += delta.y;
         anim.moving = true;
-        anim.facing = dir2facing(dir);
+        anim.facing = dir_to_facing(dir);
     } else {
         anim.moving = false;
     }
@@ -133,62 +170,36 @@ fn animate_player(
     };
 
     // Compute the target row and current position in the atlas (column/row within the 9-column row)
-    let target_row = row_zero_based(anim.facing);
-    let mut current_col = atlas.index % WALK_FRAMES;
-    let mut current_row = atlas.index / WALK_FRAMES;
+    let target_walk = WalkSlice::from(anim.facing);
+    let current_walk = WalkSlice::from_atlas_index(atlas.index);
+    let mut current_frame = current_walk.atlas_index_to_frame(atlas.index);
 
     // If the facing changed (or we weren't on a walking row), snap to the first frame of the target row
-    if current_row != target_row {
-        atlas.index = row_start_index(anim.facing);
-        current_col = 0;
-        current_row = target_row;
+    if current_walk != target_walk {
+        atlas.index = target_walk.frame_to_altas_index(0);
+        current_frame = 0;
         timer.reset();
     }
 
     let just_started = anim.moving && !anim.was_moving;
-    let just_stopped = !anim.moving && anim.was_moving;
 
     if anim.moving {
         if just_started {
             // On tap or movement start, immediately advance one frame for visible feedback
-            let row_start = row_start_index(anim.facing);
-            let next_col = (current_col + 1) % WALK_FRAMES;
-            atlas.index = row_start + next_col;
+            let next_frame = (current_frame + 1) % target_walk.len();
+            atlas.index = target_walk.frame_to_altas_index(next_frame);
             // Restart the timer so the next advance uses a full interval
             timer.reset();
         } else {
             // Continuous movement: advance based on timer cadence
             timer.tick(time.delta());
             if timer.just_finished() {
-                let row_start = row_start_index(anim.facing);
-                let next_col = (current_col + 1) % WALK_FRAMES;
-                atlas.index = row_start + next_col;
+                let next_frame = (current_frame + 1) % target_walk.len();
+                atlas.index = target_walk.frame_to_altas_index(next_frame);
             }
         }
-    } else if just_stopped {
-        // Not moving: keep current frame to avoid snap. Reset timer on transition to idle.
-        timer.reset();
     }
 
     // Update previous movement state
     anim.was_moving = anim.moving;
-}
-
-
-// Returns the starting atlas index for the given facing row
-fn row_start_index(facing: Facing) -> usize {
-    row_zero_based(facing) * WALK_FRAMES
-}
-
-fn atlas_index_for(facing: Facing, frame_in_row: usize) -> usize {
-    row_start_index(facing) + frame_in_row.min(WALK_FRAMES - 1)
-}
-
-fn row_zero_based(facing: Facing) -> usize {
-    match facing {
-        Facing::Up => 8,
-        Facing::Left => 9,
-        Facing::Down => 10,
-        Facing::Right => 11,
-    }
 }
